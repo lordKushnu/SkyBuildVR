@@ -346,6 +346,17 @@ void Thumbnail(const Icon &icon, float x, float y, float size) {
   }
   auto request = std::make_unique<DrawIcon>(DrawIcon{icon, {x, y}, size});
   auto draw = ImGui::GetWindowDrawList();
+  // VR draws ImGui into a private overlay texture. Scaleform rendering there
+  // corrupts the game's render target state, so show the label's initial.
+  if (REL::Module::IsVR()) {
+    const std::string initial = icon.label.empty() ? "?" : icon.label.substr(0, 1);
+    const auto extent = ImGui::CalcTextSize(initial.c_str());
+    draw->AddRect({x, y}, {x + size, y + size},
+                  ImGui::GetColorU32(ImGuiCol_Border), 4.F);
+    draw->AddText({x + (size - extent.x) * .5F, y + (size - extent.y) * .5F},
+                  ImGui::GetColorU32(ImGuiCol_Text), initial.c_str());
+    return;
+  }
   if (const auto source = previews.find(icon.source);
       source != previews.end() && !source->second) {
     const auto extent = ImGui::CalcTextSize("?");

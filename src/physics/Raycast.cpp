@@ -4,6 +4,7 @@
 #include "physics/Raycast.h"
 #include "physics/RayBox.h"
 #include "physics/SelectionLayers.h"
+#include "ui/imgui/VROverlay.h"
 
 #include <algorithm>
 #include <cmath>
@@ -193,10 +194,10 @@ CastSelectionRay(float distance,
   auto *player = RE::PlayerCharacter::GetSingleton();
   auto *camera = RE::PlayerCamera::GetSingleton();
   auto *world = RE::TES::GetSingleton();
-  if (!player || !camera || !camera->cameraRoot || !world)
+  RE::NiPoint3 origin, direction;
+  if (!player || !camera || !camera->cameraRoot || !world ||
+      !GetAimRay(origin, direction))
     return results;
-  const auto origin = camera->cameraRoot->world.translate;
-  const auto direction = GetCameraDirection(camera);
   // Include the third-person camera displacement in the search radius.
   const float radius = distance + origin.GetDistance(player->GetPosition());
   world->ForEachReferenceInRange(player, radius, [&](RE::TESObjectREFR *ref) {
@@ -308,17 +309,24 @@ CastSelectionRay(float distance,
 
 RaycastResults CastCameraRay(float a_maxDistance, RE::COL_LAYER a_queryLayer,
                              bool a_resolveReferences) {
-  const auto camera = RE::PlayerCamera::GetSingleton();
-
-  if (!camera || !camera->cameraRoot) {
+  RE::NiPoint3 origin, direction;
+  if (!GetAimRay(origin, direction))
     return {};
-  }
-
-  const RE::NiPoint3 origin = camera->cameraRoot->world.translate;
-
-  const RE::NiPoint3 direction = GetCameraDirection(camera);
-
   return CastRay(origin, direction, a_maxDistance, a_queryLayer,
                  RE::PlayerCharacter::GetSingleton(), a_resolveReferences);
+}
+bool GetAimRay(RE::NiPoint3 &a_origin, RE::NiPoint3 &a_direction) {
+  // VR aims with the right controller, matching its pointer beam.
+  if (const auto hand = UI::VROverlay::HandRay()) {
+    a_origin = hand->first;
+    a_direction = hand->second;
+    return true;
+  }
+  const auto camera = RE::PlayerCamera::GetSingleton();
+  if (!camera || !camera->cameraRoot)
+    return false;
+  a_origin = camera->cameraRoot->world.translate;
+  a_direction = GetCameraDirection(camera);
+  return !IsZero(a_direction);
 }
 } // namespace SkyBuild::Physics

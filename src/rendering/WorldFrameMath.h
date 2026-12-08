@@ -8,11 +8,14 @@ struct alignas(16) CameraConstants {
   Matrix view, projection, viewProjection, unjittered;
   float unused[24 * 4]{};
   float position[4]{};
-  float reserved[8]{};
+  // VR: horizontal offset and scale of this eye within the depth texture.
+  float eye[4]{};
+  float reserved[4]{};
   float scale[4]{};
 };
 static_assert(sizeof(CameraConstants) == 704);
 static_assert(offsetof(CameraConstants, position) == 640);
+static_assert(offsetof(CameraConstants, eye) == 656);
 static_assert(offsetof(CameraConstants, scale) == 688);
 
 inline void BuildCameraMatrices(Matrix view, const Matrix &projection,

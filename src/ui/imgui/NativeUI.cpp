@@ -7,6 +7,8 @@
 #include "terrain/brush-overlay/BrushOverlayTrace.h"
 #include "ui/fine-adjustments/FineAdjustments.h"
 #include "ui/imgui/UI.h"
+#include "ui/imgui/VROverlay.h"
+#include "ui/shared/NativeMenu.h"
 #include "ui/imgui/Widgets.h"
 #include "ui/settings/Settings.h"
 #include "ui/settings/SettingsWorkspace.h"
@@ -19,6 +21,8 @@
 #include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
 #include <mutex>
+#include <openvr.h>
+#include <set>
 #include <vector>
 #include <wrl/client.h>
 
@@ -42,6 +46,15 @@ std::vector<Section> sections;
 Model::WindowInterface mainWindow;
 ImGuiContext *context{};
 std::atomic_bool ready{}, clearInput{};
+// VR: the controller laser currently hits the SkyBuild panel.
+std::atomic_bool pointerOnPanel{};
+// Last trigger edge delivered through the game's input events (ms).
+std::atomic<std::int64_t> lastTriggerEvent{};
+std::int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
 std::atomic_bool shuttingDown{};
 // HUD owners live in other translation units. Their static destructors may run
 // after this registry; do not unregister from a registry already being
@@ -65,7 +78,7 @@ InputOwnership inputOwnership; // Protected by inputMutex.
 ImVec2 cursor{}, gamepadCursor{};
 constexpr auto menuName = "SkyBuildWorkspace";
 
-class WorkspaceMenu : public RE::IMenu {
+class WorkspaceMenu : public UI::NativeMenu {
 public:
   static RE::IMenu *Create() {
     auto *menu = new WorkspaceMenu;
@@ -278,6 +291,48 @@ void DrainInput(bool interactive) {
   io.MouseDrawCursor = interactive && GetForegroundWindow() == hwnd;
 }
 
+// VR: a controller pointing at the panel drives the cursor. Trigger clicks
+// arrive as game input events.
+void QueuePointer(const std::optional<VROverlay::PointerState> &pointer,
+                  bool interactive) {
+  if (!interactive || !pointer)
+    return;
+  std::scoped_lock lock(inputMutex);
+  cursor = {pointer->x, pointer->y};
+}
+// VR: some runtimes (OpenComposite's menu mode) stop delivering trigger input
+// events while a menu is open. Read the trigger from controller state as well,
+// skipping edges the input events already delivered.
+void PollTrigger(bool active) {
+  static bool polled{}, pushed{};
+  auto *system = RE::BSOpenVR::GetIVRSystem();
+  if (!system)
+    return;
+  const auto hand = system->GetTrackedDeviceIndexForControllerRole(
+      vr::TrackedControllerRole_RightHand);
+  vr::VRControllerState_t state{};
+  bool down{};
+  if (hand < vr::k_unMaxTrackedDeviceCount &&
+      system->GetControllerState(hand, &state, sizeof(state)))
+    down = (state.ulButtonPressed &
+            vr::ButtonMaskFromId(vr::k_EButton_SteamVR_Trigger)) ||
+           state.rAxis[1].x > .6F;
+  if (down == polled)
+    return;
+  polled = down;
+  std::scoped_lock lock(inputMutex);
+  if (down && active && NowMs() - lastTriggerEvent.load() > 250) {
+    inputQueue.push_back({InputKind::Mouse, 0, true});
+    pushed = true;
+    static bool reported{};
+    if (!std::exchange(reported, true))
+      spdlog::info("VR trigger read from controller state.");
+  } else if (!down && pushed) {
+    inputQueue.push_back({InputKind::Mouse, 0, false});
+    pushed = false;
+  }
+}
+
 void DrawSettings(const std::vector<Section> &pages) {
   if (!mainWindow.IsOpen.load())
     return;
@@ -338,7 +393,13 @@ void Render() {
   ComPtr<ID3D11RenderTargetView> output;
   ComPtr<ID3D11DepthStencilView> depth;
   immediate->OMGetRenderTargets(1, &output, &depth);
-  auto *target = output.Get();
+  auto *restoreTarget = output.Get();
+  // VR shows its interface texture as separate HUD pieces; draw the whole
+  // SkyBuild layer into a private OpenVR overlay instead.
+  auto *target = VROverlay::Enabled()
+                     ? VROverlay::Begin(reinterpret_cast<ID3D11Device *>(data.forwarder),
+                                        immediate)
+                     : restoreTarget;
   if (!target)
     return;
   ComPtr<ID3D11Resource> resource;
@@ -358,6 +419,20 @@ void Render() {
   ImGui_ImplDX11_NewFrame();
   ImGui_ImplWin32_NewFrame();
   auto &io = ImGui::GetIO();
+  std::optional<VROverlay::PointerState> pointer;
+  // VR: the laser also drives the cursor over HUD content (cards, packs).
+  bool pointerActive = interactive || UI::WheelHasCursor();
+  if (VROverlay::Enabled()) {
+    // The overlay is the display; the desktop window size is irrelevant.
+    io.DisplaySize = {float(width), float(height)};
+    const bool laserEnabled = BuildingMode::IsHammerReady();
+    pointer = VROverlay::ReadPointer();
+    pointerOnPanel.store(pointer.has_value());
+    pointerActive = laserEnabled &&
+                    (pointerActive || pointer.has_value());
+    QueuePointer(pointer, pointerActive);
+    PollTrigger(pointerActive);
+  }
   if (io.DisplaySize.x <= 0.F || io.DisplaySize.y <= 0.F)
     return;
   // Layout and input use client coordinates; rasterization uses target pixels.
@@ -365,7 +440,9 @@ void Render() {
                                 height / io.DisplaySize.y};
   cursor.x = std::clamp(cursor.x, 0.F, io.DisplaySize.x);
   cursor.y = std::clamp(cursor.y, 0.F, io.DisplaySize.y);
-  DrainInput(interactive || UI::WheelHasCursor());
+  DrainInput(pointerActive);
+  if (VROverlay::Enabled())
+    io.MouseDrawCursor = pointerActive && pointer.has_value();
   Widgets::PrepareGamepadNavigation();
   ImGui::NewFrame();
   Widgets::BeginFrame();
@@ -382,7 +459,8 @@ void Render() {
   // Keep the native interface's output, including HDR's redirected UI buffer.
   immediate->OMSetRenderTargets(1, &target, nullptr);
   ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-  immediate->OMSetRenderTargets(1, &target, depth.Get());
+  immediate->OMSetRenderTargets(1, &restoreTarget, depth.Get());
+  VROverlay::Submit(interactive, ImGui::GetDrawData()->TotalVtxCount > 0);
   if (firstFrame) {
     spdlog::info("Native UI initialization and first draw: {:.2f} ms CPU.",
                  std::chrono::duration<double, std::milli>(
@@ -391,6 +469,7 @@ void Render() {
   }
 }
 std::int64_t CompleteWorldUI(std::int64_t manager) {
+  SkyBuild::Rendering::WorldFrame::BeforeInterface();
   const auto result = originalWorldUI(manager);
   Render();
   return result;
@@ -406,12 +485,26 @@ bool Install() {
   if (!SkyBuild::Rendering::WorldFrame::Install())
     spdlog::error("World-space previews have no world completion hook.");
   const auto version = REL::Module::get().version();
+  auto &trampoline = SKSE::GetTrampoline();
+  if (REL::Module::IsVR()) {
+    // VR 1.4.15 calls the interface completion only from the world render;
+    // its menu render path was rewritten and never calls it. The world still
+    // renders while menus pause the game in VR.
+    if (version != REL::Version(1, 4, 15, 0))
+      return false;
+    const auto world = REL::RelocationID(35556, 36555).address() + 0x355;
+    if (*reinterpret_cast<const std::uint8_t *>(world) != 0xE8) {
+      spdlog::critical("SkyBuild rejected unexpected native UI completion call.");
+      return false;
+    }
+    originalWorldUI = trampoline.write_call<5>(world, CompleteWorldUI);
+    return true;
+  }
   const bool se = REL::Module::IsSE();
-  if (REL::Module::IsVR() ||
-      (version != REL::Version(1, 5, 97, 0) &&
-       version != REL::Version(1, 6, 640, 0) &&
-       version != REL::Version(1, 6, 1170, 0) &&
-       version != REL::Version(1, 7, 104, 0)))
+  if (version != REL::Version(1, 5, 97, 0) &&
+      version != REL::Version(1, 6, 640, 0) &&
+      version != REL::Version(1, 6, 1170, 0) &&
+      version != REL::Version(1, 7, 104, 0))
     return false;
   const auto world = REL::RelocationID(35556, 36555).address() +
                      (se ? 0x3AB : 0x371);
@@ -422,7 +515,6 @@ bool Install() {
     spdlog::critical("SkyBuild rejected unexpected native UI completion calls.");
     return false;
   }
-  auto &trampoline = SKSE::GetTrampoline();
   originalWorldUI = trampoline.write_call<5>(world, CompleteWorldUI);
   originalMenuUI = trampoline.write_call<5>(menu, CompleteMenuUI);
   return true;
@@ -442,8 +534,29 @@ bool CaptureInputEvent(RE::InputEvent *event) {
       const bool mouse = button->GetDevice() == RE::INPUT_DEVICE::kMouse;
       const bool keyboard = button->GetDevice() == RE::INPUT_DEVICE::kKeyboard;
       const bool gamepad = button->GetDevice() == RE::INPUT_DEVICE::kGamepad;
-      if (!mouse && !keyboard && !gamepad)
-        return false;
+      if (!mouse && !keyboard && !gamepad) {
+        // VR controller buttons drive the laser pointer while SkyBuild has the
+        // cursor or the laser is on the panel; keep them from gameplay.
+        const bool aimed = pointerOnPanel.load();
+        if (!REL::Module::IsVR() ||
+            !(blockingWindow || UI::WheelHasCursor() || aimed))
+          return false;
+        const auto code = button->GetIDCode();
+        if (code == 33 && !BuildingMode::IsHammerReady())
+          return false;
+        static std::set<std::uint32_t> reported;
+        if (button->IsDown() && reported.insert(code).second)
+          spdlog::info("VR controller button {} on device {}.", code,
+                       int(button->GetDevice()));
+        // 33 is OpenVR's trigger (k_EButton_SteamVR_Trigger).
+        if (code == 33 && (button->IsDown() || button->IsUp())) {
+          lastTriggerEvent.store(NowMs());
+          inputQueue.push_back({InputKind::Mouse, 0, button->IsDown()});
+          if (button->IsDown() && UI::WheelHasCursor() && aimed)
+            SKSE::GetTaskInterface()->AddTask([] { UI::FinishToolWheel(true); });
+        }
+        return true;
+      }
       if (gamepad) {
         const auto *controls = RE::ControlMap::GetSingleton();
         Widgets::SetGamepadIcons(controls && controls->GetGamePadType() ==
@@ -503,6 +616,7 @@ void ResetInput() {
   inputQueue.clear();
   clearInput.store(true);
 }
+bool PointerOnPanel() { return pointerOnPanel.load(); }
 Model::WindowInterface *AddWindow(Callback callback, bool block) {
   auto window = std::make_unique<Window>();
   window->draw = callback;

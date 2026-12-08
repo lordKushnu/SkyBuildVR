@@ -1,4 +1,5 @@
 #include "navmesh/diagnostics/DebugVisualization.h"
+#include "RuntimeSupport.h"
 #include "navmesh/diagnostics/DebugMath.h"
 #include "navmesh/diagnostics/Diagnostics.h"
 #include "navmesh/publication/NativeReplacement.h"
@@ -329,6 +330,8 @@ void SetSceneLoaded(bool loaded) {
   completionUntil = {};
 }
 void Update() {
+  if (!RuntimeSupport::NativeNavmesh())
+    return;
   if (!(Diagnostics::Enabled() && enabled.load()) &&
       !GenerationPresentationActive() && !wasGenerating &&
       completionUntil == std::chrono::steady_clock::time_point{}) {
@@ -415,6 +418,10 @@ void Update() {
   }
 }
 void __stdcall RenderNavigationSettings() {
+  if (!RuntimeSupport::NativeNavmesh()) {
+    ImGui::TextWrapped("Navmesh generation is unavailable in Skyrim VR.");
+    return;
+  }
   const auto generation = GetStatus();
   const bool busy =
       NativeSynchronization::PendingAction() ||

@@ -1,4 +1,5 @@
 #include "navmesh/native/NativeAuthoredBasis.h"
+#include "RuntimeSupport.h"
 #include "navmesh/native/NativeTopologyCapture.h"
 #include <MinHook.h>
 #include <atomic>
@@ -44,6 +45,8 @@ bool LoadObserved(RE::NavMesh *mesh, RE::TESFile *file) {
 bool Initialize() {
   if (installed.load())
     return true;
+  if (!RuntimeSupport::NativeNavmesh())
+    return false;
   // 204173 primary NavMesh vtable slot6 resolves to30327 on inspected1170.
   // 30327 loads winning NVNM through91099 and binds info through91224. Neither
   // calls the obstacle apply/undo routines. MinHook relocates instructions;

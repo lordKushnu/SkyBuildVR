@@ -65,6 +65,13 @@ void EnableWithFade(RE::TESObjectREFR *a_reference, bool a_fadeIn) {
     return;
   }
 
+  // The Papyrus Enable native is not in the VR Address Library. Callers never
+  // fade in, so the direct reference enable is equivalent there.
+  if (REL::Module::IsVR()) {
+    a_reference->Enable(false);
+    return;
+  }
+
   using func_t = void(RE::BSScript::Internal::VirtualMachine *, RE::VMStackID,
                       RE::TESObjectREFR *, bool);
 

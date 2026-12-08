@@ -71,6 +71,7 @@ void Present() {
     lastPayload = payload;
   }
 }
+void Adjust(std::size_t action);
 void __stdcall Draw() {
   if (!open.load())
     return;
@@ -127,9 +128,26 @@ void __stdcall Draw() {
       }
       if (i == 14)
         ImGui::Separator();
-      Widgets::Key(keys.value(controls[i], ""), labels[i]);
+      // VR: each entry is clickable with the controller laser.
+      const auto entry = [&](std::size_t index) {
+        const std::string key = keys.value(controls[index], "");
+        const auto start = ImGui::GetCursorScreenPos();
+        Widgets::Key(key, labels[index]);
+        if (!REL::Module::IsVR())
+          return;
+        const ImVec2 end{start.x + Widgets::KeyWidth(key) + 10.F +
+                             ImGui::CalcTextSize(labels[index]).x,
+                         start.y + 32.F};
+        if (!ImGui::IsMouseHoveringRect(start, end, false))
+          return;
+        ImGui::ImDrawListManager::AddRectFilled(ImGui::GetWindowDrawList(),
+                                                start, end, 0x22FFFFFF, 4, 0);
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+          SKSE::GetTaskInterface()->AddTask([index] { Adjust(index); });
+      };
+      entry(i);
       ImGui::SameLine(column);
-      Widgets::Key(keys.value(controls[i + 1], ""), labels[i + 1]);
+      entry(i + 1);
     }
   }
   ImGui::End();

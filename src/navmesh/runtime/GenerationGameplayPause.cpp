@@ -1,4 +1,5 @@
 #include "navmesh/runtime/GenerationGameplayPause.h"
+#include "ui/shared/NativeMenu.h"
 #include "navmesh/runtime/RuntimeNavmesh.h"
 #include "navmesh/diagnostics/DebugVisualization.h"
 #include <atomic>
@@ -25,7 +26,7 @@ void Schedule() {
   } else
     queued.store(false);
 }
-class Menu final : public RE::IMenu {
+class Menu final : public UI::NativeMenu {
 public:
   static RE::IMenu *Create() {
     auto *menu = new Menu;

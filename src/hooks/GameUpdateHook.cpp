@@ -7,6 +7,7 @@
 #include "ui/search/SearchMenu.h"
 #include "ui/fine-adjustments/FineAdjustments.h"
 #include "hooks/GameUpdateHook.h"
+#include "hooks/InputHook.h"
 #include "building/BuildingMode.h"
 #include "terrain/TerrainTool.h"
 #include "building/PlacementPreview.h"
@@ -48,5 +49,6 @@ void GameUpdateHook::Thunk(RE::PlayerCharacter *a_player, float a_deltaTime) {
   if (!SkyBuild::Navmesh::GenerationGameplayPause::Ready())
     SkyBuild::Navmesh::Update();
   SkyBuild::Navmesh::DebugVisualization::Update();
+  SkyBuild::Hooks::InputHook::UpdateVRGrip();
 }
 } // namespace SkyBuild::Hooks

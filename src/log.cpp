@@ -35,6 +35,8 @@ void Setup() {
   logger->flush_on(spdlog::level::warn);
 
   spdlog::set_default_logger(std::move(logger));
+  // Routine lines must survive the game exiting without a clean shutdown.
+  spdlog::flush_every(std::chrono::seconds(2));
 
   spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] %v");
 }

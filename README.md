@@ -25,8 +25,35 @@ The ESP, compiled Papyrus scripts, models, and building packs are distributed wi
 ## Runtime dependencies
 
 - SKSE64 and Address Library for the installed Skyrim runtime.
+- Skyrim VR 1.4.15: SKSEVR and VR Address Library for SKSEVR instead.
 - Microsoft Visual C++ x64 Redistributable.
 - The SkyBuild release assets.
+
+### Skyrim VR
+
+Engine functions missing from the VR Address Library are mapped in `src/VRAddresses.h`. Navmesh generation remains unavailable in VR; its saved data is kept but not applied. Placement and terrain brush previews draw onto each eye texture submitted to SteamVR. `Data/SkyBuild/VR.ini` can override this for troubleshooting; `[Overlay]` values reload while the game runs:
+
+```ini
+[Preview]
+RenderTarget=114 ; renderer target slot (114 = VR framebuffer)
+Stage=2          ; 0 = after the VR framebuffer blit, 1 = before the interface draws, 2 = onto submitted eye textures
+Eyes=2           ; 1 = left eye only
+DepthTest=1      ; 0 = diagnostics: never hide previews behind scenery
+
+[Overlay]
+Attach=LeftHand  ; LeftHand (panel above the left controller) or Head
+HandWidthMeters=0.6
+HandOffsetUpMeters=0.12
+HandOffsetForwardMeters=0.05
+WidthMeters=1.2  ; Head mode
+DistanceMeters=1.1
+HeightOffsetMeters=0.45
+PointerTiltDegrees=0 ; tilt the controller pointer ray downward
+PixelWidth=1920
+PixelHeight=1080
+```
+
+In VR the SkyBuild interface is a panel drawn into each eye (it does not use SteamVR overlays, so it also works through OpenComposite). By default it floats above the left controller, facing you; aim the right controller at it (a beam shows where) and pull the trigger to click, including packs, categories, piece cards and the CONTROLS rows (snapping, rotation, fine adjustments, undo/redo and other toggles). The laser and VR cursor are available only while the Construction Hammer is equipped. Placement aims along the right controller's beam, and the right trigger places when the beam is not on the panel. Hold the right grip and move the hand left or right to rotate the piece; the right A button opens fine adjustments (press again to confirm), and its entries can also be clicked with the beam, as can the pack editor's buttons. In the terrain editor, click the Raise or Lower row (Remove/Restore grass for the grass brush) to choose what the right trigger does; the active one is marked "(trigger)". With `Attach=Head`, menus are fixed in front of you where they open and HUD elements follow the headset.
 
 ## Source layout
 

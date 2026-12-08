@@ -933,8 +933,10 @@ void Update() {
                  target->GetFormID() != source->GetFormID();
   if (frame->valid)
     frame->target = Name(target->GetFormID());
-  std::memcpy(frame->matrix, renderCamera->GetRuntimeData().worldToCam,
-              sizeof(frame->matrix));
+  const auto &worldToCam = REL::Module::IsVR()
+                               ? renderCamera->GetVRRuntimeData().worldToCam
+                               : renderCamera->GetRuntimeData().worldToCam;
+  std::memcpy(frame->matrix, worldToCam, sizeof(frame->matrix));
   frame->viewport = renderCamera->GetRuntimeData2().port;
   wire.store(std::move(frame));
 }

@@ -17,6 +17,10 @@
 #include "ui/settings/Settings.h"
 #include "ui/settings/SettingsValues.h"
 #include "ui/pack-editor/PackEditor.h"
+#include <array>
+#include <atomic>
+#include <openvr.h>
+#include <optional>
 
 namespace SkyBuild::Hooks {
 namespace {
@@ -26,6 +30,40 @@ REL::Relocation<DispatchInput> originalDispatch;
 bool ConsumeToolEvent(RE::InputEvent *event);
 unsigned UpdateBindingScope(bool rebinding);
 UI::InputDelivery delivery;
+// VR: right-hand grip held (OpenVR button 2 on the primary controller).
+std::atomic_bool gripHeld{};
+bool IsVRPrimary(const RE::ButtonEvent &button) {
+  const auto device = button.GetDevice();
+  return REL::Module::IsVR() && (device == RE::INPUT_DEVICE::kVivePrimary ||
+                                 device == RE::INPUT_DEVICE::kOculusPrimary ||
+                                 device == RE::INPUT_DEVICE::kWMRPrimary);
+}
+bool ObserveVRGrip(const RE::InputEvent *event) {
+  const auto *button = event ? event->AsButtonEvent() : nullptr;
+  if (!button || !IsVRPrimary(*button))
+    return false;
+  const bool building = !UI::Native::PointerOnPanel() &&
+                        (BuildingMode::IsBuildMode() ||
+                         PlacementPreview::IsMovingObject() ||
+                         UI::FineAdjustments::IsOpen());
+  // OpenVR button 7: A on Oculus/Index. Opens fine adjustments, or confirms
+  // them when already open.
+  if (button->GetIDCode() == 7) {
+    if (!building)
+      return false;
+    if (button->IsDown())
+      InputHook::Activate(UI::FineAdjustments::IsOpen()
+                              ? &ControlBindings::fineConfirm
+                              : &ControlBindings::fineAdjustments);
+    return true;
+  }
+  if (button->GetIDCode() != 2)
+    return false;
+  if (button->IsDown() || button->IsUp())
+    gripHeld.store(button->IsDown());
+  // Building owns the grip while a piece can be rotated.
+  return building;
+}
 void Dispatch(RE::BSTEventSource<RE::InputEvent *> *source,
               RE::InputEvent *const *events) {
   const bool wasGamepad = ControlBindings::gamepadInUse.load();
@@ -35,8 +73,12 @@ void Dispatch(RE::BSTEventSource<RE::InputEvent *> *source,
       events ? *events : nullptr, [rebinding](RE::InputEvent *event) {
         if (!rebinding)
           ControlBindings::ObserveEvent(*event);
+        if (!rebinding && ObserveVRGrip(event))
+          return true;
         const bool uiConsumed = !rebinding && UI::Native::CaptureInputEvent(event);
-        const bool toolConsumed = !rebinding && ConsumeToolEvent(event);
+        // VR: a trigger aimed at the SkyBuild panel clicks it, not the world.
+        const bool panelClick = uiConsumed && UI::Native::PointerOnPanel();
+        const bool toolConsumed = !rebinding && !panelClick && ConsumeToolEvent(event);
         const bool consume = rebinding || toolConsumed || uiConsumed;
         const auto button = event->AsButtonEvent();
         if (!button)
@@ -191,8 +233,8 @@ void InputHook::Install() {
 
   // Install at DataLoaded and chain existing hooks. Interactive SkyBuild
   // windows consume the batch before gameplay receives it.
-  const auto callSite =
-      REL::RelocationID(67315, 68617).address() + REL::Relocate(0x7B, 0x7B);
+  const auto callSite = REL::RelocationID(67315, 68617).address() +
+                        REL::Relocate(0x7B, 0x7B, 0x81);
   // write_call<5> assumes a five-byte relative call when decoding the original
   // destination. Reject a moved call site or an incompatible hook encoding
   // before writing anything.
@@ -205,6 +247,74 @@ void InputHook::Install() {
   }
   originalDispatch = SKSE::GetTrampoline().write_call<5>(callSite, Dispatch);
   spdlog::info("Registered SkyBuild input handling.");
+}
+
+void InputHook::Activate(const ControlBindings::Binding *binding) {
+  using namespace ControlBindings;
+  if (!binding)
+    return;
+  if (binding == &openMenu) {
+    UI::OpenMainMenu();
+    return;
+  }
+  if (binding == &switchMode) {
+    UI::OpenToolWheel();
+    return;
+  }
+  for (const auto phase : {Input::Phase::Down, Input::Phase::Up}) {
+    const Event event{binding, 0, phase, 0};
+    if (Terrain::Ready())
+      Terrain::HandleButton(&event);
+    else
+      HandleButton(&event);
+  }
+}
+
+void InputHook::UpdateVRGrip() {
+  static std::optional<std::array<float, 3>> anchor;
+  auto *system = REL::Module::IsVR() ? RE::BSOpenVR::GetIVRSystem() : nullptr;
+  if (!system || !gripHeld.load() || UI::Native::PointerOnPanel() ||
+      UI::IsGameMenuBlocking() ||
+      !(BuildingMode::IsBuildMode() || PlacementPreview::IsMovingObject())) {
+    anchor.reset();
+    return;
+  }
+  // Use room-scale tracking, so walking or turning with the stick cannot
+  // move the hand relative to the anchor.
+  vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount]{};
+  system->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0, poses,
+                                          vr::k_unMaxTrackedDeviceCount);
+  const auto hand = system->GetTrackedDeviceIndexForControllerRole(
+      vr::TrackedControllerRole_RightHand);
+  if (hand >= vr::k_unMaxTrackedDeviceCount || !poses[hand].bPoseIsValid ||
+      !poses[vr::k_unTrackedDeviceIndex_Hmd].bPoseIsValid) {
+    anchor.reset();
+    return;
+  }
+  const auto &m = poses[hand].mDeviceToAbsoluteTracking.m;
+  const auto &h = poses[vr::k_unTrackedDeviceIndex_Hmd].mDeviceToAbsoluteTracking.m;
+  const std::array<float, 3> position{m[0][3], m[1][3], m[2][3]};
+  if (!anchor) {
+    anchor = position;
+    return;
+  }
+  // Headset right axis, level with the floor (tracking space is Y-up).
+  float rx = h[0][0], rz = h[2][0];
+  const float length = std::hypot(rx, rz);
+  if (length < 1e-4F)
+    return;
+  rx /= length, rz /= length;
+  // One rotation step per 6 cm of sideways hand travel; right turns clockwise.
+  constexpr float Step = .06F;
+  float travel = (position[0] - (*anchor)[0]) * rx + (position[2] - (*anchor)[2]) * rz;
+  while (std::abs(travel) >= Step) {
+    const bool clockwise = travel > 0;
+    PlacementPreview::RotateSelectedPlaceable(clockwise);
+    const float moved = clockwise ? Step : -Step;
+    (*anchor)[0] += rx * moved;
+    (*anchor)[2] += rz * moved;
+    travel -= moved;
+  }
 }
 
 namespace {
@@ -302,7 +412,26 @@ bool ConsumeToolEvent(RE::InputEvent *event) {
     }
   const auto button = event->AsButtonEvent();
   if (!button) return false;
-  const auto code = InputCode(*button);
+  auto code = InputCode(*button);
+  // VR: with Lower selected, the trigger drives the secondary (lower) brush.
+  // Latched on press so a release always ends the action it started.
+  if (code == 256U && IsVRPrimary(*button)) {
+    static std::uint32_t substitute{};
+    if (button->IsDown()) {
+      substitute = 0;
+      const auto &keys =
+          ControlBindings::secondaryAction.keyboardMouse.chord.keys;
+      if (Terrain::Ready() && ControlBindings::vrTriggerLowers.load() &&
+          (Terrain::GetTool() == Terrain::Tool::Sculpt ||
+           Terrain::GetTool() == Terrain::Tool::Grass) &&
+          keys.size() == 1)
+        substitute = keys.front();
+    }
+    if (substitute)
+      code = substitute;
+    if (button->IsUp())
+      substitute = 0;
+  }
   const auto phase = button->IsDown() ? Input::Phase::Down :
                      button->IsUp() ? Input::Phase::Up : Input::Phase::Held;
   const bool matched = chords.Process(code, phase, button->HeldDuration(), DispatchAction);
