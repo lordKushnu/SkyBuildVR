@@ -96,10 +96,14 @@ SKSEPluginLoad(const SKSE::LoadInterface *a_skse) {
   const bool supportedAE = REL::Module::IsAE() &&
                            (runtime == REL::Version{1, 6, 640, 0} ||
                             runtime >= REL::Version{1, 6, 1170, 0});
-  if (!supportedSE && !supportedAE) {
-    spdlog::critical("SkyBuild requires Skyrim 1.5.97, 1.6.640, or AE 1.6.1170 or newer.");
+  const bool supportedVR = REL::Module::IsVR() &&
+                           runtime == REL::Version{1, 4, 15, 0};
+  if (!supportedSE && !supportedAE && !supportedVR) {
+    spdlog::critical("SkyBuild requires Skyrim 1.5.97, 1.6.640, AE 1.6.1170 or newer, or Skyrim VR 1.4.15.");
     return false;
   }
+  if (supportedVR)
+    spdlog::warn("Skyrim VR: navmesh generation is unavailable.");
 
   if (!SkyBuild::BuildingManager::InitializeSerialization()) {
     spdlog::critical("Failed to initialize BuildingManager serialization.");
@@ -107,9 +111,10 @@ SKSEPluginLoad(const SKSE::LoadInterface *a_skse) {
     return false;
   }
 
-  // CommonLib initializes this shared pool only once. Reserve the UI, input
-  // world capture and terrain recovery stubs up front; later calls cannot grow it.
-  SKSE::AllocTrampoline((4 + 1) * 14);
+  // CommonLib initializes this shared pool only once. Reserve the UI, input,
+  // world capture (two VR blit sites) and terrain recovery stubs up front;
+  // later calls cannot grow it.
+  SKSE::AllocTrampoline((5 + 1) * 14);
   const auto papyrus = SKSE::GetPapyrusInterface();
   if (!papyrus || !papyrus->Register(SkyBuild::Containers::RegisterPapyrus)) {
     spdlog::critical("Failed to register SkyBuild container functions.");

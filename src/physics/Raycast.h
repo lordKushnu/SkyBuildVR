@@ -48,4 +48,7 @@ RaycastResults
 CastCameraRay(float a_maxDistance,
               RE::COL_LAYER a_queryLayer = RE::COL_LAYER::kProjectile,
               bool a_resolveReferences = true);
+
+// Aiming ray: the camera crosshair, or the right controller in VR.
+bool GetAimRay(RE::NiPoint3 &a_origin, RE::NiPoint3 &a_direction);
 } // namespace SkyBuild::Physics

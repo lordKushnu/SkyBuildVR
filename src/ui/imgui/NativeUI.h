@@ -159,6 +159,8 @@ bool Install();
 void RegisterMenu();
 bool CaptureInputEvent(RE::InputEvent *);
 void ResetInput();
+// VR: the controller laser currently points at the SkyBuild panel.
+bool PointerOnPanel();
 Model::WindowInterface *AddWindow(Callback, bool block = true);
 Model::WindowInterface *GetMainWindow();
 bool IsAnyBlockingWindowOpened();

@@ -1,4 +1,5 @@
 #include "terrain/NativeTerrainChunk.h"
+#include "VRAddresses.h"
 #include "RE/H/hkMemoryRouter.h"
 #include "RE/H/hkpMoppBvTreeShape.h"
 #include "RE/H/hkpMoppCode.h"
@@ -40,7 +41,7 @@ void ApplyTerrainWeldingPolicy(RE::hkpShapeCollection *mesh,
 // ctor(this). The latter is the base of bhkCollisionObject; install the
 // concrete vtable as its native CreateClone does immediately after calling that
 // constructor.
-template <class T> T *Factory(REL::RelocationID id) {
+template <class T, class ID> T *Factory(ID id) {
   const REL::Relocation<T *(*)()> create{id};
   auto result = create();
   if (!result)
@@ -107,10 +108,10 @@ AccelerateCollision(const RE::NiPointer<RE::bhkShape> &meshWrapper) {
         collidableCount, mesh->bigTriangles.size()));
   MoppCompilerInput input;
   const REL::Relocation<void (*)(MoppCompilerInput *)> initialize{
-      REL::RelocationID(78796, 80780)};
+      VRAddresses::MoppCompilerInit};
   const REL::Relocation<RE::hkpMoppCode *(*)(const RE::hkpShapeContainer *,
                                              const MoppCompilerInput *, void *)>
-      compile{REL::RelocationID(78801, 80785)};
+      compile{VRAddresses::MoppCompile};
   initialize(&input);
   // Native defaults disable chunk subdivision. Preserve the original child
   // shape keys: no triangle remapping and no additional chunk code to manage.
@@ -134,7 +135,7 @@ AccelerateCollision(const RE::NiPointer<RE::bhkShape> &meshWrapper) {
   // and manages native child/code ownership. Do not synthesize Havok vtables.
   RE::NiPointer<RE::bhkShape> wrapper;
   const REL::Relocation<void (*)(RE::bhkShape *, const MoppShapeInfo *)> build{
-      REL::RelocationID(77775, 79643)};
+      VRAddresses::MoppBuild};
   const MoppShapeInfo info{0, 0, mesh, compiled, 1, 0};
 
   WeldingPolicy::State welding{mesh};
@@ -150,7 +151,7 @@ AccelerateCollision(const RE::NiPointer<RE::bhkShape> &meshWrapper) {
   // info.code. Transfer an extra reference; retain our local owner while
   // validating. Skyrim's specialized tree separately retains the code at +70.
   {
-    wrapper = RE::NiPointer<RE::bhkShape>(Factory<RE::bhkShape>(REL::RelocationID(77768, 79636)));
+    wrapper = RE::NiPointer<RE::bhkShape>(Factory<RE::bhkShape>(VRAddresses::MoppWrapper));
     compiled->AddReference();
     WeldingPolicy::Scope capture(&welding);
     build(wrapper.get(), &info);
@@ -177,7 +178,7 @@ template <class T>
 void AllocateCollisionArray(RE::hkArray<T> &array, std::int32_t count) {
   const REL::Relocation<void (*)(RE::hkMemoryAllocator *, void *, std::int32_t,
                                  std::int32_t)>
-      reserve{REL::RelocationID(56641, 57048)};
+      reserve{VRAddresses::HavokArrayReserve};
   AllocateEmptyHavokArray(
       array, count, [&](void *storage, auto capacity, auto stride) {
         reserve(RE::hkContainerHeapAllocator::GetSingleton(), storage, capacity,
@@ -194,7 +195,7 @@ RE::NiPointer<RE::bhkShape> CollisionShape(const Mesh &mesh, Vec origin) {
     throw std::bad_alloc();
   std::memset(memory, 0, 0x130);
   const REL::Relocation<RE::hkpCompressedMeshShape *(*)(void *, int, float)>
-      ctor{REL::RelocationID(78718, 80696)};
+      ctor{VRAddresses::CompressedMeshCtor};
   const auto shape = ctor(memory, 17, .01F);
   shape->memSizeAndFlags = 0x130; // ctor's hkReferencedObject default is 0xFFFF
   RE::hkRefPtr<RE::hkpCompressedMeshShape> owned(shape);
@@ -233,7 +234,7 @@ RE::NiPointer<RE::bhkShape> CollisionShape(const Mesh &mesh, Vec origin) {
   }
   // The factory returns the native compressed-mesh material wrapper. Its
   // SetReferencedObject installs userData and owns one Havok reference.
-  RE::NiPointer<RE::bhkShape> wrapper(Factory<RE::bhkShape>(REL::RelocationID(77559, 79434)));
+  RE::NiPointer<RE::bhkShape> wrapper(Factory<RE::bhkShape>(VRAddresses::CompressedMeshWrapper));
   wrapper->materialID = static_cast<RE::MATERIAL_ID>(3106094762U);
   wrapper->SetReferencedObject(shape);
   return wrapper;
@@ -247,11 +248,12 @@ void InitializeTerrainWeldingPolicy() {
   if (version != REL::Version(1, 5, 97, 0) &&
       version != REL::Version(1, 6, 640, 0) &&
       version != REL::Version(1, 6, 1170, 0) &&
-      version != REL::Version(1, 7, 104, 0)) {
+      version != REL::Version(1, 7, 104, 0) &&
+      version != REL::Version(1, 4, 15, 0)) {
     spdlog::warn("Terrain welding policy is not verified for this runtime.");
     return;
   }
-  const REL::Relocation<std::uintptr_t> target{REL::RelocationID(59626, 60310)};
+  const REL::Relocation<std::uintptr_t> target{VRAddresses::WeldingSetup};
   // Pinned offline verification covers the ABI and this function entry.
   // Decline instrumentation if another plugin has already replaced it.
   constexpr std::array<std::uint8_t, 7> entry{0x48, 0x8b, 0xc4, 0x48,
@@ -537,7 +539,7 @@ NativeChunk::CreateCollision(const Mesh &mesh, Vec origin,
     if (!bodyMemory)
       throw std::bad_alloc();
     const REL::Relocation<RE::bhkRigidBody *(*)(RE::bhkRigidBody *)> bodyCtor{
-        REL::RelocationID(76315, 78147)};
+        VRAddresses::RigidBodyCtor};
     d.body = RE::NiPointer<RE::bhkRigidBody>(bodyCtor(bodyMemory));
     d.body->SetReferencedObject(native);
   }
@@ -561,7 +563,7 @@ NativeChunk::CreateCollision(const Mesh &mesh, Vec origin,
     if (!collisionMemory)
       throw std::bad_alloc();
     const REL::Relocation<RE::bhkCollisionObject *(*)(RE::bhkCollisionObject *)>
-        collisionCtor{REL::RelocationID(76530, 78372)};
+        collisionCtor{VRAddresses::CollisionObjectCtor};
     auto collision = collisionCtor(collisionMemory);
     RE::stl::emplace_vtable<RE::bhkCollisionObject>(collision);
     collision->sceneObject = d.root.get();

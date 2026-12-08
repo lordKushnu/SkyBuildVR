@@ -1,4 +1,5 @@
 #include "terrain/TerrainGrass.h"
+#include "VRAddresses.h"
 #include "terrain/GrassRegistrationRefresh.h"
 #include "terrain/LegacyGrassCapture.h"
 #include <MinHook.h>
@@ -112,11 +113,11 @@ struct Lock {
   ~Lock() { value.Unlock(); }
 };
 float Decode(std::uint16_t value) {
-  static const REL::Relocation<float (*)(std::uint16_t)> fn{REL::RelocationID(50149, 76218)};
+  static const REL::Relocation<float (*)(std::uint16_t)> fn{VRAddresses::HalfToFloat};
   return fn(value);
 }
 std::uint16_t Encode(float value) {
-  static const REL::Relocation<std::uint16_t (*)(float)> fn{REL::RelocationID(18405, 76217)};
+  static const REL::Relocation<std::uint16_t (*)(float)> fn{VRAddresses::FloatToHalf};
   return fn(value);
 }
 Buffer *Create(void *self, std::uint32_t size, const void *data,
@@ -305,15 +306,17 @@ void Initialize() {
   if (installed)
     return;
   const auto version = REL::Module::get().version();
-  // Upload call offsets differ between SE and AE; allocator slots are shared.
+  // Upload call offsets differ between SE and AE; VR matches SE. Allocator
+  // slots are shared.
   if (version != REL::Version(1, 5, 97, 0) &&
       version != REL::Version(1, 6, 640, 0) &&
       version != REL::Version(1, 6, 1170, 0) &&
-      version != REL::Version(1, 7, 104, 0)) {
+      version != REL::Version(1, 7, 104, 0) &&
+      version != REL::Version(1, 4, 15, 0)) {
     spdlog::warn("Terrain grass buffers are not verified for this runtime.");
     return;
   }
-  const auto add = REL::RelocationID(74595, 76323).address();
+  const auto add = REL::Relocation<std::uintptr_t>{VRAddresses::GrassAddGroup}.address();
   const auto allocatorOffset = REL::Relocate(0x228, 0x218);
   const auto lockOffset = REL::Relocate(0x24E, 0x23E);
   const std::array<std::uint8_t, 3> load{0x48, 0x8B, 0x0D},
@@ -332,7 +335,7 @@ void Initialize() {
   grassUploads = {add + REL::Relocate(0x246, 0x236),
                   REL::RelocationID(74598, 76326).address() +
                       REL::Relocate(0x23C, 0x22D),
-                  REL::RelocationID(74606, 76338).address() + 0x98,
+                  REL::Relocation<std::uintptr_t>{VRAddresses::GrassCachedGroup}.address() + 0x98,
                   REL::RelocationID(74607, 76339).address() + 0xED};
   const auto vtable = reinterpret_cast<void **>(
       RE::VTABLE_BSShaderResourceManager[0].address());

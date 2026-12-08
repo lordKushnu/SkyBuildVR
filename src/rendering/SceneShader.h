@@ -8,6 +8,7 @@ cbuffer SceneFrame : register(b1) {
   row_major float4x4 sceneViewProj : packoffset(c8);
   row_major float4x4 sceneViewProjUnjittered : packoffset(c12);
   float4 sceneCameraPosition : packoffset(c40);
+  float4 sceneEye : packoffset(c41); // VR eye UV offset/scale; zero means whole.
   float4 sceneDynamicResolution : packoffset(c43);
 };
 Texture2D<float> sceneDepth : register(t0);
@@ -26,9 +27,13 @@ bool SceneDepthReversed() {
   return distantClip.z * closeClip.w < closeClip.z * distantClip.w;
 }
 float SceneCoverage(float4 projected, float worldBias) {
+  if (sceneEye.z > 0.5)
+    return 1; // VR diagnostics: depth test disabled.
   uint w, h;
   sceneDepth.GetDimensions(w, h);
   float2 sampleUV = projected.xy * float2(0.5,-0.5) + 0.5;
+  if (sceneEye.y > 0)
+    sampleUV.x = sceneEye.x + sampleUV.x * sceneEye.y;
   float expectedDepth = projected.z;
   bool reversed = SceneDepthReversed();
   float derivative = abs(sceneProj[2][2] * sceneProj[3][3] -

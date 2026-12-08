@@ -1,4 +1,5 @@
 #include "SkyBuildPaths.h"
+#include "RuntimeSupport.h"
 #include "navmesh/diagnostics/Diagnostics.h"
 #include "navmesh/native/NativeDerivedWork.h"
 #include "navmesh/runtime/RuntimeNavmesh.h"
@@ -863,6 +864,8 @@ class LoadedSink final : public RE::BSTEventSink<RE::TESObjectLoadedEvent> {
 };
 } // namespace
 void RequestGeneration() {
+  if (!RuntimeSupport::NativeNavmesh())
+    return;
   const std::scoped_lock lock(runtimeMutex);
   if (GenerationGameplayPause::Owned() || generationCommandActive || capture ||
       future.valid() || baselineCell || NativeFormPreparation::Pending() ||
@@ -879,6 +882,8 @@ void RequestGeneration() {
   generationRequested.store(true);
 }
 void RequestCachedApply() {
+  if (!RuntimeSupport::NativeNavmesh())
+    return;
   const std::scoped_lock lock(runtimeMutex);
   if (GenerationGameplayPause::Owned() || generationCommandActive || capture ||
       future.valid() || baselineCell || NativeFormPreparation::Pending() ||
@@ -1110,6 +1115,11 @@ bool CapturePendingBaseline(void *) noexcept {
   }
 }
 void Initialize() {
+  if (!RuntimeSupport::NativeNavmesh()) {
+    spdlog::warn("Navmesh generation is unavailable on Skyrim VR; saved "
+                 "navmesh caches are preserved but not applied.");
+    return;
+  }
   GenerationGameplayPause::Initialize();
   NativeSynchronization::Initialize();
   if (!NativeStreaming::Initialize())
@@ -1152,8 +1162,10 @@ void ReferenceRemoved(RE::FormID id) {
 }
 void Reset() {
   const std::scoped_lock lock(runtimeMutex);
-  GenerationGameplayPause::End();
-  NativeSynchronization::SetSceneLoaded(false);
+  if (RuntimeSupport::NativeNavmesh()) {
+    GenerationGameplayPause::End();
+    NativeSynchronization::SetSceneLoaded(false);
+  }
   Invalidate();
   ++sceneEpoch;
   sceneLoaded = false;
@@ -1209,6 +1221,8 @@ void SetSceneLoaded(bool loaded) {
     Reset();
     return;
   }
+  if (!RuntimeSupport::NativeNavmesh())
+    return;
   sceneLoaded = true;
   QueueAttachedScene();
   generationEnabled = false;
@@ -1245,6 +1259,8 @@ void AbortGeneration(std::string_view reason) {
   spdlog::error("{}", status.message);
 }
 void Update() {
+  if (!RuntimeSupport::NativeNavmesh())
+    return;
   const std::scoped_lock lock(runtimeMutex);
   const auto finishPause = [&] {
     const GenerationWork work{generationCommandActive,

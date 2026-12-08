@@ -34,7 +34,7 @@ public:
 
 private:
   void Initialize(ID3D11DeviceContext *immediate);
-  void BindFrame(const WorldFrame::Frame &frame);
+  void BindFrame(const WorldFrame::Frame &frame, const WorldFrame::Eye &eye);
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext1> context;
   Microsoft::WRL::ComPtr<ID3DDeviceContextState> state;

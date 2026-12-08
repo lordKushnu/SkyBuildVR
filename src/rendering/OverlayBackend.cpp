@@ -2,6 +2,7 @@
 #include "rendering/RenderPass.h"
 #include "building/preview/DiffusePreview.h"
 #include "terrain/brush-overlay/BrushOverlay.h"
+#include "ui/imgui/VROverlay.h"
 
 namespace SkyBuild::Rendering {
 namespace {
@@ -92,12 +93,15 @@ HRESULT OverlayBackend::CreateProgram(std::string_view source, const char *name,
 HRESULT OverlayBackend::CreateConstants(UINT bytes, ID3D11Buffer **buffer) {
   return Rendering::CreateConstants(device.Get(), bytes, buffer);
 }
-void OverlayBackend::BindFrame(const WorldFrame::Frame &frame) {
+void OverlayBackend::BindFrame(const WorldFrame::Frame &frame,
+                               const WorldFrame::Eye &eye) {
   context->ClearState();
-  const D3D11_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
+  const D3D11_VIEWPORT viewport{eye.left * float(width), eye.top * float(height),
+                                eye.width * float(width),
+                                eye.height * float(height), 0, 1};
   context->RSSetViewports(1, &viewport);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  auto *camera = frame.camera.Get();
+  auto *camera = eye.camera.Get();
   context->VSSetConstantBuffers(1, 1, &camera);
   context->PSSetConstantBuffers(1, 1, &camera);
   auto *depth = frame.depth.Get();
@@ -107,10 +111,11 @@ void OverlayBackend::BindFrame(const WorldFrame::Frame &frame) {
 }
 void OverlayBackend::Draw(ID3D11DeviceContext *immediate,
                           const WorldFrame::Frame &frame) {
-  if (!immediate || !frame.camera || !frame.depth)
+  if (!immediate || !frame.depth || (!frame.camera && frame.eyes.empty()))
     return;
-  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> output;
-  immediate->OMGetRenderTargets(1, &output, nullptr);
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> output = frame.target;
+  if (!output)
+    immediate->OMGetRenderTargets(1, &output, nullptr);
   if (!output)
     return;
   try {
@@ -131,10 +136,18 @@ void OverlayBackend::Draw(ID3D11DeviceContext *immediate,
       OverlayBackend &backend;
       ~ClearBindings() { backend.Context()->ClearState(); backend.target = nullptr; }
     } clear{*this};
-    BindFrame(frame);
-    DiffusePreview::Render(*this);
-    BindFrame(frame);
-    Terrain::BrushOverlay::Render(*this);
+    const auto pass = [&](const WorldFrame::Eye &eye) {
+      BindFrame(frame, eye);
+      DiffusePreview::Render(*this);
+      BindFrame(frame, eye);
+      Terrain::BrushOverlay::Render(*this);
+      BindFrame(frame, eye);
+      UI::VROverlay::Render(*this);
+    };
+    if (frame.eyes.empty())
+      pass({frame.camera});
+    for (const auto &eye : frame.eyes)
+      pass(eye);
   } catch (const std::exception &error) {
     if (!failed)
       spdlog::error("Overlay backend: {}", error.what());

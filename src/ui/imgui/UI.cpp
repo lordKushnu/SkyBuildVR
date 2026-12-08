@@ -1,4 +1,7 @@
 #include "ui/pack-editor/PackDocument.h"
+#include "hooks/InputHook.h"
+#include "RuntimeSupport.h"
+#include "RE/S/SendHUDMessage.h"
 #include "building/PackCategories.h"
 #include "activators/Connections.h"
 #include "ui/imgui/UI.h"
@@ -221,6 +224,26 @@ void Wheel(const State &s, ImGui::ImVec2 screen) {
   ImDrawListManager::AddText(
       draw, {center.x - hintSize.x * .5F, center.y + 256}, 0xFFD3D8D9, hint);
 }
+// VR: a laser click on HUD content (packs, categories, cards) steps the
+// selection to the clicked entry on the game thread.
+bool LaserClicked(ImVec2 min, ImVec2 max) {
+  return REL::Module::IsVR() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+         ImGui::IsMouseHoveringRect(min, max, false);
+}
+void QueueSteps(int delta, void (*step)(std::int32_t)) {
+  if (!delta)
+    return;
+  SKSE::GetTaskInterface()->AddTask([delta, step] {
+    for (int i = 0; i < std::abs(delta); ++i)
+      step(delta > 0 ? 1 : -1);
+  });
+}
+void StepPlaceable(std::int32_t direction) {
+  if (direction > 0)
+    PlacementPreview::SelectNextPlaceableObject();
+  else
+    PlacementPreview::SelectPreviousPlaceableObject();
+}
 void __stdcall Draw() {
   if (!visible.load() || changingTool.load() || FineAdjustments::IsOpen() ||
       SearchMenu::IsOpen() || PackEditor::IsOpen() ||
@@ -325,9 +348,34 @@ void __stdcall Draw() {
                        : s.terrain  ? TerrainName(s.terrainTool)
                                     : Name(s.tool));
     int row = 0;
+    using namespace ControlBindings;
+    const float rowRight = screen.x - margin - 8.F;
+    // VR: a laser click on a row runs its control, like pressing its key, or
+    // a VR-only action (e.g. choosing what the trigger sculpts).
+    const auto clickable = [&](float y, float left, float right,
+                               const Binding *binding,
+                               void (*action)() = nullptr) {
+      if ((!binding && !action) || !REL::Module::IsVR() ||
+          !IsMouseHoveringRect({left, y - 4}, {right, y + 38}, false))
+        return;
+      ImDrawListManager::AddRectFilled(GetWindowDrawList(), {left, y - 4},
+                                       {right, y + 38}, 0x22FFFFFF, 4, 0);
+      if (!IsMouseClicked(ImGuiMouseButton_Left))
+        return;
+      if (action)
+        action();
+      else
+        SKSE::GetTaskInterface()->AddTask(
+            [binding] { Hooks::InputHook::Activate(binding); });
+    };
     const auto control = [&](const std::string &key, const char *label,
-                             bool available = true) {
-      SetCursorScreenPos({origin.x, origin.y + 64 + row++ * 43.F});
+                             bool available = true,
+                             const Binding *binding = nullptr,
+                             void (*action)() = nullptr) {
+      const float y = origin.y + 64 + row++ * 43.F;
+      if (available)
+        clickable(y, origin.x, rowRight, binding, action);
+      SetCursorScreenPos({origin.x, y});
       PushStyleVar(ImGuiStyleVar_Alpha,
                    GetStyle().Alpha * (available ? 1.F : .5F));
       Widgets::Key(key, label);
@@ -335,63 +383,87 @@ void __stdcall Draw() {
     };
     if (s.connecting) {
       control(s.keys[7], "Connect target", s.connectionTarget);
-      control(s.secondaryKey, "Cancel connection");
-      control(s.modifyKeys[1], "Edit properties");
+      control(s.secondaryKey, "Cancel connection", true, &secondaryAction);
+      control(s.modifyKeys[1], "Edit properties", true, &modifyControls[1]);
     } else if (s.terrain) {
-      if (s.terrainTool != Terrain::Tool::Idle)
-        control(s.keys[7],
-                s.terrainTool == Terrain::Tool::Sculpt   ? "Raise (Hold)"
-                : s.terrainTool == Terrain::Tool::Grass  ? "Remove grass (Hold)"
-                : s.terrainTool == Terrain::Tool::Level  ? "Level (Hold)"
-                : s.terrainTool == Terrain::Tool::Smooth ? "Smooth (Hold)"
-                                                         : "Smooth (Hold)",
-                s.canBrush);
+      // VR: the trigger raises or lowers; clicking a row selects which.
+      const bool vr = REL::Module::IsVR();
+      const bool lowers = vr && vrTriggerLowers.load() &&
+                          (s.terrainTool == Terrain::Tool::Sculpt ||
+                           s.terrainTool == Terrain::Tool::Grass);
+      const auto mode = [vr](const char *hold, const char *name, bool active) {
+        return vr ? std::format("{}{}", name, active ? " (trigger)" : "")
+                  : std::string(hold);
+      };
+      if (s.terrainTool != Terrain::Tool::Idle) {
+        const bool sculpt = s.terrainTool == Terrain::Tool::Sculpt;
+        const bool grass = s.terrainTool == Terrain::Tool::Grass;
+        const auto label =
+            sculpt  ? mode("Raise (Hold)", "Raise", !lowers)
+            : grass ? mode("Remove grass (Hold)", "Remove grass", !lowers)
+            : s.terrainTool == Terrain::Tool::Level
+                ? std::string("Level (Hold)")
+                : std::string("Smooth (Hold)");
+        control(s.keys[7], label.c_str(), s.canBrush, nullptr,
+                sculpt || grass ? +[] { vrTriggerLowers.store(false); }
+                                : nullptr);
+      }
       if (s.terrainTool == Terrain::Tool::Sculpt ||
-          s.terrainTool == Terrain::Tool::Grass)
-        control(s.secondaryKey,
-                s.terrainTool == Terrain::Tool::Grass ? "Restore grass (Hold)"
-                                                      : "Lower (Hold)",
-                s.canBrush);
+          s.terrainTool == Terrain::Tool::Grass) {
+        const auto label =
+            s.terrainTool == Terrain::Tool::Grass
+                ? mode("Restore grass (Hold)", "Restore grass", lowers)
+                : mode("Lower (Hold)", "Lower", lowers);
+        control(s.secondaryKey, label.c_str(), s.canBrush, nullptr,
+                +[] { vrTriggerLowers.store(true); });
+      }
       if (s.terrainTool != Terrain::Tool::Idle) {
         const auto label = std::format("Brush size: {:.0f}", s.brushRadius);
-        SetCursorScreenPos({origin.x, origin.y + 64 + row++ * 43.F});
+        const float y = origin.y + 64 + row++ * 43.F;
+        const float split = origin.x + Widgets::KeyWidth(s.brushKeys[0]) + 2.F;
+        clickable(y, origin.x, split, &brushIncrease);
+        clickable(y, split, rowRight, &brushDecrease);
+        SetCursorScreenPos({origin.x, y});
         Widgets::Key(s.brushKeys[0], "");
         SameLine(0, 4);
         Widgets::Key(s.brushKeys[1], label.c_str());
       }
       if (toolActive) {
-        control(s.terrainKeys[0], "Undo stroke", s.canUndo);
-        control(s.terrainKeys[1], "Redo stroke", s.canRedo);
+        control(s.terrainKeys[0], "Undo stroke", s.canUndo, &historyUndo);
+        control(s.terrainKeys[1], "Redo stroke", s.canRedo, &historyRedo);
       }
     } else if (s.tool == Tool::kPicker) {
       control(s.keys[7], "Add to pack", s.canPlace);
-      control(s.secondaryKey, "Cancel selection");
+      control(s.secondaryKey, "Cancel selection", true, &secondaryAction);
     } else {
       if (toolActive)
         control(s.keys[7],
                 s.tool == Tool::kModify && !s.moving ? "Move" : "Place",
                 s.canPlace);
       if (s.tool == Tool::kModify && !s.moving) {
-        control(s.secondaryKey, "Remove", s.canRemove);
-        control(s.modifyKeys[0], "Copy piece", s.canCopy);
-        control(s.modifyKeys[1], "Edit properties", s.canProperties);
+        control(s.secondaryKey, "Remove", s.canRemove, &secondaryAction);
+        control(s.modifyKeys[0], "Copy piece", s.canCopy, &modifyControls[0]);
+        control(s.modifyKeys[1], "Edit properties", s.canProperties,
+                &modifyControls[1]);
       }
       if (adjusting) {
-        control(s.keys[6], "Rotate Clockwise");
+        control(s.keys[6], "Rotate Clockwise", true, &rotate);
         if (!s.counterclockwiseKey.empty())
-          control(s.counterclockwiseKey, "Rotate Counterclockwise");
-        control(s.keys[10], "Fine Adjustments");
-        control(s.keys[9], s.snapping ? "Snapping: On" : "Snapping: Off");
+          control(s.counterclockwiseKey, "Rotate Counterclockwise", true,
+                  &rotateCounterclockwise);
+        control(s.keys[10], "Fine Adjustments", true, &fineAdjustments);
+        control(s.keys[9], s.snapping ? "Snapping: On" : "Snapping: Off", true,
+                &toggleSnapping);
       }
       if (s.moving)
-        control(s.secondaryKey, "Cancel move");
+        control(s.secondaryKey, "Cancel move", true, &secondaryAction);
       if (toolActive) {
-        control(s.terrainKeys[0], "Undo", s.canUndo);
-        control(s.terrainKeys[1], "Redo", s.canRedo);
+        control(s.terrainKeys[0], "Undo", s.canUndo, &historyUndo);
+        control(s.terrainKeys[1], "Redo", s.canRedo, &historyRedo);
       }
     }
-    control(s.keys[8], "Tool Menu");
-    control(s.menuKey, "Main Menu");
+    control(s.keys[8], "Tool Menu", true, &switchMode);
+    control(s.menuKey, "Main Menu", true, &openMenu);
   }
   End();
   if (s.connecting || s.terrain || s.tool != Tool::kBuild || !items ||
@@ -452,11 +524,17 @@ void __stdcall Draw() {
     SetCursorScreenPos({packKeysX + packPreviousWidth + 10.F, origin.y + 27});
     Widgets::Key(s.keys[5], "");
     int row = 0;
+    const int activePack = static_cast<int>(
+        std::find(packs.begin(), packs.end(), selected->displayPack) -
+        packs.begin());
     for (const auto &pack : packs) {
       if (row == 8)
         break;
+      const int packIndex = row;
       SetCursorScreenPos({origin.x, origin.y + 68 + row++ * 34});
       const auto pos = GetCursorScreenPos();
+      if (LaserClicked(pos, {pos.x + sideWidth - 36, pos.y + 30}))
+        QueueSteps(packIndex - activePack, PlacementPreview::SelectPack);
       if (pack == selected->displayPack) {
         ImDrawListManager::AddRectFilled(GetWindowDrawList(), pos,
                                          {pos.x + sideWidth - 36, pos.y + 30},
@@ -539,6 +617,10 @@ void __stdcall Draw() {
         const auto label =
             categories[i].empty() ? "Other" : categories[i].c_str();
         const auto extent = CalcTextSize(label);
+        if (x >= categoryLeft + categoryLeftInset &&
+            x + extent.x <= categoryLeft + categoryWidth - categoryRightInset &&
+            LaserClicked({x, y}, {x + extent.x, y + 30}))
+          QueueSteps(i - categoryIndex, PlacementPreview::SelectCategory);
         SetCursorScreenPos({x, y + (30.F - extent.y) * .5F});
         TextColored(i == categoryIndex ? ImVec4{1, 1, 1, 1}
                                        : ImVec4{1, 1, 1, .55F},
@@ -579,6 +661,9 @@ void __stdcall Draw() {
       const float x = screen.x * .5F - cardSize * .5F +
                       (i - animatedIndex) * (cardSize + 12);
       const auto *card = cards[i];
+      if (x >= clipLeft && x + cardSize <= clipRight &&
+          LaserClicked({x, imageY}, {x + cardSize, imageY + cardSize}))
+        QueueSteps(i - index, StepPlaceable);
       SetCursorScreenPos({x, imageY});
       ImDrawListManager::AddRectFilled(GetWindowDrawList(), {x, imageY},
                                        {x + cardSize, imageY + cardSize},
@@ -843,8 +928,9 @@ void OpenMainMenu() {
   }
   state.wheel = true;
   state.mainWheel = true;
-  state.gamepadWheel = ControlBindings::gamepadInUse.load();
-  state.quickWheel = Settings::QuickSelectMainMenu();
+  // VR aims at the wheel with the controller laser, like a mouse cursor.
+  state.gamepadWheel = !REL::Module::IsVR() && ControlBindings::gamepadInUse.load();
+  state.quickWheel = !REL::Module::IsVR() && Settings::QuickSelectMainMenu();
   state.wheelX = state.wheelY = 0;
   state.sector = -1;
   state.visible = true;
@@ -861,8 +947,8 @@ void OpenToolWheel() {
   }
   state.wheel = true;
   state.mainWheel = false;
-  state.gamepadWheel = ControlBindings::gamepadInUse.load();
-  state.quickWheel = Settings::QuickSelectToolMenu();
+  state.gamepadWheel = !REL::Module::IsVR() && ControlBindings::gamepadInUse.load();
+  state.quickWheel = !REL::Module::IsVR() && Settings::QuickSelectToolMenu();
   state.wheelX = state.wheelY = 0;
   state.sector = -1;
 }
@@ -938,6 +1024,11 @@ void FinishToolWheel(bool clicked) {
   if (!BuildingMode::IsHammerReady())
     return;
   if (mainMenu) {
+    if (selected == 5 && !RuntimeSupport::NativeNavmesh()) {
+      RE::SendHUDMessage::ShowHUDMessage(
+          "SkyBuild: navmesh generation is unavailable in Skyrim VR.");
+      return;
+    }
     if (selected == 0) {
       Terrain::SetEnabled(false);
       BuildingMode::SetEnabled(true);

@@ -1,4 +1,5 @@
 #include "terrain/TerrainTool.h"
+#include "VRAddresses.h"
 #include "RE/C/CellMopp.h"
 #include "RE/E/ExtraHavok.h"
 #include "RE/S/SendHUDMessage.h"
@@ -79,9 +80,13 @@ void InstallLoadRecoveryHook() {
     offset = 0xCD9;
   else if (version == REL::Version(1, 7, 104, 0))
     offset = 0xCEA;
+  else if (version == REL::Version(1, 4, 15, 0))
+    offset = VRAddresses::LandingRecoveryCall;
   else
     return;
-  const auto site = REL::RelocationID(36507, 37507).address() + offset;
+  const auto site =
+      REL::Relocation<std::uintptr_t>{VRAddresses::LandingRecovery}.address() +
+      offset;
   std::int32_t displacement{};
   std::memcpy(&displacement, reinterpret_cast<void *>(site + 1),
               sizeof(displacement));

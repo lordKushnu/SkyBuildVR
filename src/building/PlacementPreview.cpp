@@ -168,13 +168,13 @@ BuildRay CastBuildRay() {
   if (!camera || !camera->cameraRoot || !player)
     return {};
   BuildRay ray;
-  ray.origin = camera->cameraRoot->world.translate;
-  ray.direction = camera->cameraRoot->world.rotate.GetVectorY();
+  if (!Physics::GetAimRay(ray.origin, ray.direction))
+    return {};
   const float length = std::sqrt(ray.direction.Dot(ray.direction));
   if (length <= .000001F)
     return {};
   ray.direction = ray.direction * (1.F / length);
-  if (camera->IsInThirdPerson()) {
+  if (!REL::Module::IsVR() && camera->IsInThirdPerson()) {
     auto playerCenter = player->GetPosition();
     playerCenter.z += player->GetHeight() * .5F;
     // Advance along the crosshair ray to player depth, not sideways to the actor.
